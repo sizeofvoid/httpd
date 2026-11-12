@@ -320,7 +320,13 @@ The capture index
 .Ar n
 of a string that was captured by the enclosing
 .Ic location match
-option.
+option or, if there is none, by the
+.Ic server match
+or
+.Ic alias match
+option that selected the server.
+If the pattern has no captures, %1 is the whole match.
+A number that is not a valid capture index is kept as is.
 .El
 .It Ic connection Ar option
 Set the specified options and limits for HTTP connections.

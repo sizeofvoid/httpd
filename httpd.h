@@ -284,6 +284,7 @@ struct server_request {
 	struct client		*req_clt;
 	struct server_config	*req_srv_conf;
 	struct str_match	 req_srv_match;
+	struct str_match	 req_loc_match;
 	struct http_descriptor	*req_desc;
 	struct http_descriptor	*req_resp;
 	char			*req_remote_user;
@@ -310,7 +311,6 @@ struct client {
 	struct server		*clt_srv;
 	uint32_t		 clt_srv_id;
 	struct sockaddr_storage	 clt_srv_ss;
-
 	int			 clt_s;
 	in_port_t		 clt_port;
 	struct sockaddr_storage	 clt_ss;
