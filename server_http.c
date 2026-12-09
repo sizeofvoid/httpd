@@ -70,6 +70,16 @@ static int	 server_http_header_rules(struct server_request *,
 static struct http_method	 http_methods[] = HTTP_METHODS;
 static struct http_error	 http_errors[] = HTTP_ERRORS;
 
+/*
+ * Allow header of a 405 response except TRACE and CONNECT.
+ */
+static const char	 http_allow_methods[] =
+    "GET, HEAD, POST, PUT, DELETE, OPTIONS, PROPFIND, PROPPATCH, "
+    "MKCOL, COPY, MOVE, LOCK, UNLOCK, VERSION-CONTROL, REPORT, "
+    "CHECKOUT, CHECKIN, UNCHECKOUT, MKWORKSPACE, UPDATE, LABEL, "
+    "MERGE, BASELINE-CONTROL, MKACTIVITY, ORDERPATCH, ACL, "
+    "MKREDIRECTREF, UPDATEREDIRECTREF, SEARCH, PATCH";
+
 void
 server_http(void)
 {
@@ -480,6 +490,7 @@ server_read_http(struct bufferevent *bev, void *arg)
 			return;
 		}
 
+		/* Keep in-sync with http_allow_methods */
 		switch (desc->http_method) {
 		case HTTP_METHOD_GET:
 		case HTTP_METHOD_HEAD:
@@ -850,6 +861,7 @@ server_reset_http(struct client *clt)
 	req->req_chunk = 0;
 	free(req->req_remote_user);
 	req->req_remote_user = NULL;
+	req->req_allow = NULL;
 	clt->clt_bev->readcb = server_read_http;
 	req->req_srv_conf = &srv->srv_conf;
 	str_match_free(&req->req_srv_match);
@@ -1029,6 +1041,12 @@ server_abort_http(struct server_request *req, unsigned int code,
 		if (msg == NULL)
 			break;
 		if (kv_add(&http_headers, "Content-Range", msg) == NULL)
+			code = 500;
+		break;
+	case 405:
+		/* The methods of the resource, or of the parser */
+		if (kv_add(&http_headers, "Allow", req->req_allow != NULL ?
+		    req->req_allow : http_allow_methods) == NULL)
 			code = 500;
 		break;
 	default:

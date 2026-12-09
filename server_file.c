@@ -305,6 +305,7 @@ server_file_method(struct server_request *req)
 		return (0);
 	default:
 		/* Other methods are not allowed */
+		req->req_allow = "GET, HEAD";
 		errno = EACCES;
 		return (405);
 	}

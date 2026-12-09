@@ -288,6 +288,8 @@ struct server_request {
 	struct http_descriptor	*req_desc;
 	struct http_descriptor	*req_resp;
 	char			*req_remote_user;
+	/* Allow header of a 405 */
+	const char		*req_allow;
 
 	/* file or FastCGI backend */
 	int			 req_fd;
