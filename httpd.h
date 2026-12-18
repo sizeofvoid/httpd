@@ -715,6 +715,8 @@ void			 server_abort_http(struct server_request *,
 int			 server_http_access(struct server_request *,
     struct server_config *);
 void			 server_http_wipe_auth(struct http_descriptor *);
+int			 server_hsts_header(struct server_config *,
+    struct kvtree *);
 int			 server_custom_headers(struct server_config *,
     struct kvtree *, unsigned int);
 struct header_rule	*server_match_header_rule(struct server_config *,

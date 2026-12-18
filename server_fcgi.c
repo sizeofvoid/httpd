@@ -675,7 +675,7 @@ server_fcgi_header(struct server_request *req, unsigned int code)
 	struct http_descriptor	*desc = req->req_desc;
 	struct http_descriptor	*resp = req->req_resp;
 	char			 tmbuf[32];
-	struct kv		*cl, key;
+	struct kv		 key;
 	int			 flags = 0;
 
 	req->req_fcgi.headerssent = 1;
@@ -713,19 +713,8 @@ server_fcgi_header(struct server_request *req, unsigned int code)
 	} else if (kv_find(&resp->http_headers, &key) != NULL)
 		flags |= SERVER_RESP_F_NO_FRAMING;
 
-	/* HSTS header */
-	if (srv_conf->flags & SRVFLAG_SERVER_HSTS &&
-	    srv_conf->flags & SRVFLAG_TLS) {
-		if ((cl =
-		    kv_add(&resp->http_headers, "Strict-Transport-Security",
-		    NULL)) == NULL ||
-		    kv_set(cl, "max-age=%d%s%s", srv_conf->hsts_max_age,
-		    srv_conf->hsts_flags & HSTSFLAG_SUBDOMAINS ?
-		    "; includeSubDomains" : "",
-		    srv_conf->hsts_flags & HSTSFLAG_PRELOAD ?
-		    "; preload" : "") == -1)
-			return (-1);
-	}
+	if (server_hsts_header(srv_conf, &resp->http_headers) == -1)
+		return (-1);
 
 	if (server_custom_headers(srv_conf, &resp->http_headers, code) == -1)
 		return (-1);
