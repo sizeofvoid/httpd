@@ -199,7 +199,7 @@ server_file_dir_access(struct httpd *env, struct server_request *req,
     char *path, size_t len)
 {
 	struct http_descriptor	*desc = req->req_desc;
-	struct server_config	*srv_conf = req->req_srv_conf;
+	struct server_config	*srv_conf = req->req_srv_conf, *loc_conf;
 	char			*newpath, *encodedpath;
 	int			 ret;
 
@@ -232,7 +232,11 @@ server_file_dir_access(struct httpd *env, struct server_request *req,
 	if (asprintf(&newpath, "%s%s", desc->http_path, srv_conf->index) == -1)
 		return (500);
 	desc->http_path_alias = newpath;
-	if (server_getlocation(req, newpath) != srv_conf) {
+	if ((loc_conf = server_getlocation(req, newpath,
+	    desc->http_query_alias != NULL ? desc->http_query_alias :
+	    desc->http_query)) == NULL)
+		return (500);
+	if (loc_conf != srv_conf) {
 		/* The location has changed */
 		return (server_file(env, req));
 	}

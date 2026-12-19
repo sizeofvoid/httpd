@@ -132,6 +132,10 @@ typedef struct {
 		struct timeval		 tv;
 		struct portrange	 port;
 		struct auth		 auth;
+		struct {
+			char		*string;
+			int		 match;
+		}			 query;
 	} v;
 	int lineno;
 } YYSTYPE;
@@ -153,6 +157,7 @@ typedef struct {
 %token	NO NODELAY NOT
 %token	OCSP ON OPTIONAL
 %token	PARAM PASS PORT PREFORK PRELOAD PROTOCOLS
+%token	QUERY
 %token	REMOVE REQUEST REQUESTS RETURN REWRITE ROOT
 %token	SACK SERVER SET SOCKET STATIC_CACHE_CONTROL STRIP STYLE SUBDOMAINS
 %token	SYSLOG
@@ -166,6 +171,7 @@ typedef struct {
 %type	<v.tv>		timeout
 %type	<v.string>	numberstring optstring
 %type	<v.auth>	authopts
+%type	<v.query>	optquery
 
 /* "fastcgi pass chunked": pass is the fastcgi option */
 %nonassoc	FCGIBARE
@@ -587,24 +593,27 @@ serveroptsl	: LISTEN ON STRING opttls port	{
 		| authenticate
 		| gzip_static
 		| filter
-		| LOCATION optfound optmatch STRING	{
+		| LOCATION optfound optmatch STRING optquery	{
 			struct server		*s;
 			struct sockaddr_un	*sun;
 
 			if (srv->srv_conf.ss.ss_family == AF_UNSPEC) {
 				yyerror("listen address not specified");
 				free($4);
+				free($5.string);
 				YYERROR;
 			}
 
 			if (parentsrv != NULL) {
 				yyerror("location %s inside location", $4);
 				free($4);
+				free($5.string);
 				YYERROR;
 			}
 
 			if (!loadcfg) {
 				free($4);
+				free($5.string);
 				YYACCEPT;
 			}
 
@@ -616,10 +625,22 @@ serveroptsl	: LISTEN ON STRING opttls port	{
 			    sizeof(s->srv_conf.location)) {
 				yyerror("server location truncated");
 				free($4);
+				free($5.string);
 				free(s);
 				YYERROR;
 			}
 			free($4);
+
+			if ($5.string != NULL &&
+			    strlcpy(s->srv_conf.location_query, $5.string,
+			    sizeof(s->srv_conf.location_query)) >=
+			    sizeof(s->srv_conf.location_query)) {
+				yyerror("server location query truncated");
+				free($5.string);
+				free(s);
+				YYERROR;
+			}
+			free($5.string);
 
 			if (strlcpy(s->srv_conf.name, srv->srv_conf.name,
 			    sizeof(s->srv_conf.name)) >=
@@ -652,6 +673,9 @@ serveroptsl	: LISTEN ON STRING opttls port	{
 			}
 			if ($3)
 				s->srv_conf.flags |= SRVFLAG_LOCATION_MATCH;
+			if ($5.match)
+				s->srv_conf.flags |=
+				    SRVFLAG_LOCATION_QUERY_MATCH;
 			s->srv_s = -1;
 			memcpy(&s->srv_conf.ss, &srv->srv_conf.ss,
 			    sizeof(s->srv_conf.ss));
@@ -676,7 +700,8 @@ serveroptsl	: LISTEN ON STRING opttls port	{
 			uint64_t	 f;
 
 			f = SRVFLAG_LOCATION_FOUND |
-			    SRVFLAG_LOCATION_NOT_FOUND;
+			    SRVFLAG_LOCATION_NOT_FOUND |
+			    SRVFLAG_LOCATION_QUERY_MATCH;
 
 			TAILQ_FOREACH(s, conf->sc_servers, srv_entry) {
 				/* Compare locations of same parent server */
@@ -686,7 +711,9 @@ serveroptsl	: LISTEN ON STRING opttls port	{
 				    (s->srv_conf.flags & f) ==
 				    (srv_conf->flags & f) &&
 				    strcmp(s->srv_conf.location,
-				    srv_conf->location) == 0)
+				    srv_conf->location) == 0 &&
+				    strcmp(s->srv_conf.location_query,
+				    srv_conf->location_query) == 0)
 					break;
 			}
 			if (s != NULL) {
@@ -1443,6 +1470,21 @@ optmatch	: /* empty */		{ $$ = 0; }
 		| MATCH			{ $$ = 1; }
 		;
 
+optquery	: /* empty */		{
+			$$.string = NULL;
+			$$.match = 0;
+		}
+		| QUERY optmatch STRING	{
+			if (*$3 == '\0') {
+				yyerror("empty location query");
+				free($3);
+				YYERROR;
+			}
+			$$.string = $3;
+			$$.match = $2;
+		}
+		;
+
 optstring	: /* empty */		{ $$ = NULL; }
 		| STRING		{ $$ = $1; }
 		;
@@ -1742,6 +1784,7 @@ lookup(char *s)
 		{ "prefork",		PREFORK },
 		{ "preload",		PRELOAD },
 		{ "protocols",		PROTOCOLS },
+		{ "query",		QUERY },
 		{ "remove",		REMOVE },
 		{ "request",		REQUEST },
 		{ "requests",		REQUESTS },

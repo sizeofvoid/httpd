@@ -58,6 +58,8 @@ static int			 http_is_success(unsigned int code);
 static int			 match_header_rule(struct header_rule *,
     const char *,
     const char *);
+static int			 server_expand_captures(char *, size_t,
+    const char *, const char *, struct str_match *, int);
 char				*server_expand_http(struct server_request *,
     const char *,
     char *, size_t);
@@ -1019,6 +1021,7 @@ server_reset_http(struct client *clt)
 	req->req_srv_conf = &srv->srv_conf;
 	str_match_free(&req->req_srv_match);
 	str_match_free(&req->req_loc_match);
+	str_match_free(&req->req_loc_query_match);
 }
 
 ssize_t
@@ -1368,6 +1371,69 @@ server_close_http(struct client *clt)
 
 	str_match_free(&req->req_srv_match);
 	str_match_free(&req->req_loc_match);
+	str_match_free(&req->req_loc_query_match);
+}
+
+/*
+ * Expand the captures in m that val references as prefix followed by
+ * the capture index, e.g. "%1" or "%q1".  If decode is set, the
+ * captures are still URL encoded and get decoded before they are
+ * encoded again; a decoded NUL byte is an error.
+ * Returns 0 on success, -1 on error.
+ */
+static int
+server_expand_captures(char *buf, size_t len, const char *val,
+    const char *prefix, struct str_match *m, int decode)
+{
+	char		 ibuf[128], *str, *dec;
+	const char	*errstr, *p, *q;
+	size_t		 plen, size, declen;
+	int		 n, ret;
+
+	plen = strlen(prefix);
+	for (p = val; m->sm_nmatch && (p = strstr(p, prefix)) != NULL; p++) {
+		if (!isdigit((unsigned char)*(p + plen)))
+			continue;
+
+		/* Copy number, leading prefix and add trailing \0 */
+		size = strspn(p + plen, "0123456789") + plen + 1;
+		if (size >= sizeof(ibuf))
+			return (-1);
+		(void)strlcpy(ibuf, p, size);
+		n = strtonum(ibuf + plen, 0, m->sm_nmatch - 1, &errstr);
+		/*
+		 * XXX Not a valid capture index, keep it as is.
+		 * "%" is ambiguous with percent-encoding: "%2F" is expanded
+		 * if there are two captures.
+		 */
+		if (errstr != NULL)
+			continue;
+
+		/* Expand variable with matched value */
+		if (decode) {
+			if ((dec = strdup(m->sm_match[n])) == NULL)
+				return (-1);
+			/* Each "%XX" shrinks by two chars if there is no NUL */
+			declen = strlen(dec);
+			for (q = dec; (q = strchr(q, '%')) != NULL; q++)
+				declen -= 2;
+			if (url_decode(dec) == NULL || strlen(dec) != declen) {
+				free(dec);
+				return (-1);
+			}
+			str = url_encode(dec);
+			free(dec);
+		} else
+			str = url_encode(m->sm_match[n]);
+		if (str == NULL)
+			return (-1);
+		ret = expand_string(buf, len, ibuf, str);
+		free(str);
+		if (ret != 0)
+			return (-1);
+	}
+
+	return (0);
 }
 
 char *
@@ -1378,9 +1444,7 @@ server_expand_http(struct server_request *req, const char *val, char *buf,
 	struct http_descriptor	*desc = req->req_desc;
 	struct server_config	*srv_conf = req->req_srv_conf;
 	char			 ibuf[128], *str, *path, *query;
-	const char		*errstr = NULL, *p;
-	size_t			 size;
-	int			 n, ret;
+	int			 ret;
 	struct str_match	*m;
 
 	if (strlcpy(buf, val, len) >= len)
@@ -1390,32 +1454,19 @@ server_expand_http(struct server_request *req, const char *val, char *buf,
 	    &req->req_loc_match : &req->req_srv_match;
 
 	/* Find previously matched substrings by index */
-	for (p = val; m->sm_nmatch && (p = strstr(p, "%")) != NULL; p++) {
-		if (!isdigit((unsigned char)*(p + 1)))
-			continue;
+	if (server_expand_captures(buf, len, val, "%", m, 0) == -1)
+		return (NULL);
 
-		/* Copy number, leading '%' char and add trailing \0 */
-		size = strspn(p + 1, "0123456789") + 2;
-		if (size >= sizeof(ibuf))
-			return (NULL);
-		(void)strlcpy(ibuf, p, size);
-		n = strtonum(ibuf + 1, 0, m->sm_nmatch - 1, &errstr);
-		/*
-		 * XXX Not a valid capture index, keep it as is.
-		 * "%" is ambiguous with percent-encoding: "%2F" is expanded
-		 * if there are two captures.
-		 */
-		if (errstr != NULL)
-			continue;
+	/*
+	 * Find substrings matched by the location query.  This must run
+	 * after %n: the query is raw and its captures may contain "%2"
+	 * once URL encoded, which a later %n would expand again.
+	 * The query is not URL decoded, so decode its captures first.
+	 */
+	if (server_expand_captures(buf, len, val, "%q",
+	    &req->req_loc_query_match, 1) == -1)
+		return (NULL);
 
-		/* Expand variable with matched value */
-		if ((str = url_encode(m->sm_match[n])) == NULL)
-			return (NULL);
-		ret = expand_string(buf, len, ibuf, str);
-		free(str);
-		if (ret != 0)
-			return (NULL);
-	}
 	if (strstr(val, "$DOCUMENT_URI") != NULL) {
 		if ((path = url_encode(desc->http_path)) == NULL)
 			return (NULL);
@@ -1720,7 +1771,8 @@ server_response(struct httpd *httpd, struct server_request *req)
 		goto fail;
 
 	/* Now search for the location */
-	if ((srv_conf = server_getlocation(req, desc->http_path)) == NULL) {
+	if ((srv_conf = server_getlocation(req, desc->http_path,
+	    desc->http_query)) == NULL) {
 		server_abort_http(req, 500, desc->http_path);
 		return (-1);
 	}
@@ -1764,7 +1816,8 @@ server_response(struct httpd *httpd, struct server_request *req)
 
 		/* Now search for the updated location */
 		if ((srv_conf = server_getlocation(req,
-		    desc->http_path_alias)) == NULL) {
+		    desc->http_path_alias, desc->http_query_alias != NULL ?
+		    desc->http_query_alias : desc->http_query)) == NULL) {
 			server_abort_http(req, 500, desc->http_path_alias);
 			return (-1);
 		}
@@ -1863,8 +1916,41 @@ server_root_strip(const char *path, int n)
 	return (path);
 }
 
+/*
+ * Match the query string of the request against the optional query of
+ * a location.  A request without a query string never matches.
+ * Returns 1 on match, 0 if it does not match and -1 on error.
+ */
+static int
+server_locationquery(struct server_request *req,
+    struct server_config *location, const char *query)
+{
+	const char		*errstr = NULL;
+
+	str_match_free(&req->req_loc_query_match);
+
+	if (query == NULL || *query == '\0')
+		return (0);
+
+	if (location->flags & SRVFLAG_LOCATION_QUERY_MATCH) {
+		if (str_match(query, location->location_query,
+		    &req->req_loc_query_match, &errstr) == 0)
+			return (1);
+		str_match_free(&req->req_loc_query_match);
+		if (errstr != NULL) {
+			log_warnx("%s: location query \"%s\": %s",
+			    __func__, location->location_query, errstr);
+			return (-1);
+		}
+		return (0);
+	}
+
+	return (fnmatch(location->location_query, query, 0) == 0);
+}
+
 struct server_config *
-server_getlocation(struct server_request *req, const char *path)
+server_getlocation(struct server_request *req, const char *path,
+    const char *query)
 {
 	struct client		*clt = req->req_clt;
 	struct server		*srv = clt->clt_srv;
@@ -1874,6 +1960,7 @@ server_getlocation(struct server_request *req, const char *path)
 
 	/* Drop captures of the previously selected location */
 	str_match_free(&req->req_loc_match);
+	str_match_free(&req->req_loc_query_match);
 
 	/* Now search for the location */
 	TAILQ_FOREACH(location, &srv->srv_hosts, entry) {
@@ -1890,18 +1977,65 @@ server_getlocation(struct server_request *req, const char *path)
 				str_match_free(&req->req_loc_match);
 				ret = str_match(path, location->location,
 				    &req->req_loc_match, &errstr);
+				/*
+				 * Too many repetitions forced by a long
+				 * request, must not fall through to the
+				 * next location.
+				 */
+				if (errstr != NULL) {
+					log_warnx("%s: location \"%s\": %s",
+					    __func__, location->location,
+					    errstr);
+					return (NULL);
+				}
 			} else {
 				ret = fnmatch(location->location,
 				    path, FNM_CASEFOLD);
 			}
 			if (ret == 0 && errstr == NULL) {
+				if (location->location_query[0] != '\0') {
+					ret = server_locationquery(req,
+					    location, query);
+					if (ret == -1) {
+						str_match_free(
+						    &req->req_loc_match);
+						return (NULL);
+					}
+					if (ret == 0) {
+						str_match_free(
+						    &req->req_loc_match);
+						continue;
+					}
+				}
 				if ((ret = server_locationaccesstest(location,
 				    path)) == -1)
 					return (NULL);
 				if (ret) {
 					str_match_free(&req->req_loc_match);
+					str_match_free(
+					    &req->req_loc_query_match);
 					continue;
 				}
+				if (location->location_query[0] != '\0')
+					log_debug("%s: location %s\"%s\" "
+					    "query %s\"%s\" matched \"%s?%s\"",
+					    __func__,
+					    (location->flags &
+					    SRVFLAG_LOCATION_MATCH) ?
+					    "match " : "", location->location,
+					    (location->flags &
+					    SRVFLAG_LOCATION_QUERY_MATCH) ?
+					    "match " : "",
+					    location->location_query,
+					    path, query);
+				else
+					log_debug("%s: location %s\"%s\" "
+					    "matched \"%s\"", __func__,
+					    (location->flags &
+					    SRVFLAG_LOCATION_MATCH) ?
+					    "match " : "", location->location,
+					    path);
+
 				/* Replace host configuration */
 				req->req_srv_conf = srv_conf = location;
 				break;

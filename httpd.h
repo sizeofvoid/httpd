@@ -286,6 +286,7 @@ struct server_request {
 	struct server_config	*req_srv_conf;
 	struct str_match	 req_srv_match;
 	struct str_match	 req_loc_match;
+	struct str_match	 req_loc_query_match;
 	struct http_descriptor	*req_desc;
 	struct http_descriptor	*req_resp;
 	char			*req_remote_user;
@@ -381,6 +382,7 @@ SPLAY_HEAD(client_tree, client);
 #define SRVFLAG_GZIP_STATIC		0x0000000004000000ULL
 #define SRVFLAG_NO_BANNER		0x0000000008000000ULL
 #define SRVFLAG_NO_GZIP_STATIC		0x0000000010000000ULL
+#define SRVFLAG_LOCATION_QUERY_MATCH	0x0000000020000000ULL
 #define SRVFLAG_LOCATION_FOUND		0x0000000040000000ULL
 #define SRVFLAG_LOCATION_NOT_FOUND	0x0000000080000000ULL
 #define SRVFLAG_STATIC_CACHE_CONTROL	0x0000000100000000ULL
@@ -393,7 +395,8 @@ SPLAY_HEAD(client_tree, client);
 	"\21AUTH\22NO_AUTH\23BLOCK\24NO_BLOCK\25LOCATION_MATCH"		\
 	"\26SERVER_MATCH\27SERVER_HSTS\30DEFAULT_TYPE\31PATH_REWRITE"	\
 	"\32NO_PATH_REWRITE\34NO_BANNER\33GZIP_STATIC"			\
-	"\35NO_GZIP_STATIC\37LOCATION_FOUND\40LOCATION_NOT_FOUND"	\
+	"\35NO_GZIP_STATIC\36LOCATION_QUERY_MATCH"			\
+	"\37LOCATION_FOUND\40LOCATION_NOT_FOUND"			\
 	"\41STATIC_CACHE_CONTROL\42NO_STATIC_CACHE_CONTROL"
 
 #define TCPFLAG_NODELAY		0x01
@@ -522,6 +525,7 @@ struct server_config {
 	uint32_t			 parent_id;
 	char				 name[HOST_NAME_MAX + 1];
 	char				 location[HTTPD_LOCATION_MAX];
+	char				 location_query[HTTPD_LOCATION_MAX];
 	char				 root[PATH_MAX];
 	char				 path[PATH_MAX];
 	char				 index[PATH_MAX];
@@ -739,7 +743,7 @@ int			 server_response(struct httpd *,
     struct server_request *);
 const char		*server_root_strip(const char *, int);
 struct server_config	*server_getlocation(struct server_request *,
-    const char *);
+    const char *, const char *);
 int			 server_locationaccesstest(struct server_config *,
     const char *);
 const char		*server_http_host(struct sockaddr_storage *, char *,

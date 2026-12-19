@@ -330,6 +330,12 @@ or
 option that selected the server.
 If the pattern has no captures, %1 is the whole match.
 A number that is not a valid capture index is kept as is.
+.It Pf %q Ar n
+Like
+.Pf % Ar n ,
+but captured by the
+.Ic query match
+option of the enclosing location.
 .El
 .It Ic connection Ar option
 Set the specified options and limits for HTTP connections.
@@ -648,6 +654,20 @@ The pattern may contain captures that can be used in an enclosed
 or
 .Ic request rewrite
 option.
+.It Ic location Oo Oo Ic not Oc Ic found Oc Oo Ic match Oc Ar path Ic query Oo Ic match Oc Ar query Brq ...
+Like the
+.Ic location
+option,
+but the query string of the request must match
+.Ar query
+as well,
+with shell globbing rules or, if
+.Ic match
+is given, pattern matching.
+The query string is matched as sent, case-sensitive and without URL
+decoding; a request without one never matches.
+Captures are available as
+.Pf %q Ar n .
 .Tg log
 .It Oo Ic no Oc Ic log Op Ar option
 Set the specified logging options.
@@ -1021,6 +1041,18 @@ server "example.com" {
 	listen on * port 80
 	location match "/old/(.*)" {
 		request rewrite "/new/%1"
+	}
+}
+.Ed
+.Pp
+A query argument can be turned into a path;
+.Qq %f[%w]
+finds it anywhere in the query string:
+.Bd -literal -offset indent
+server "example.com" {
+	listen on * port 80
+	location "/product.php" query match "%f[%w]id=(%d+)" {
+		block return 301 "/product/%q1"
 	}
 }
 .Ed
